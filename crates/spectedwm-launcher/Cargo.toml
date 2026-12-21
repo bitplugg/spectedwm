@@ -1,0 +1,9 @@
+[package]
+name = "spectedwm-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "App launcher for spectedwm"
+
+[dependencies]

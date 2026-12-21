@@ -1,0 +1,10 @@
+[package]
+name = "spectedwm-bar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Status bar for spectedwm"
+
+[dependencies]
+serde_json = { workspace = true }

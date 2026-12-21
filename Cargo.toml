@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+"crates/spectedwm",
+"crates/spectedwm-bar",
+"crates/spectedwm-config",
+"crates/spectedwm-core",
+"crates/spectedwm-ipc",
+"crates/spectedwm-launcher",
+"crates/spectedwm-porter",
+"crates/spectedwm-settings",]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["bitplugg"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+mlua = { version = "0.10", features = ["lua54", "vendored"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,252 @@
+//! Workspace'ы и состояние WM.
+
+use crate::layout::{Dir, Split, SplitTree};
+use crate::window::{Rect, Window, WindowId};
+
+/// Рабочий стол (workspace).
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    /// Глобальный номер (1, 2, 3...).
+    pub index: usize,
+    pub tree: SplitTree,
+    /// Плавающие окна.
+    pub floating: Vec<Window>,
+}
+
+impl Workspace {
+    pub fn new(index: usize) -> Self {
+        Self {
+            index,
+            tree: SplitTree::new(),
+            floating: Vec::new(),
+        }
+    }
+
+    /// Текущий фокус: последний, иначе первый.
+    pub fn focused_id(&self) -> Option<WindowId> {
+        if let Some(id) = self.tree.focused() {
+            return Some(id);
+        }
+        if let Some(last) = self.floating.last() {
+            return Some(last.id);
+        }
+        None
+    }
+}
+
+/// Состояние всех workspace'ов.
+#[derive(Debug, Clone, Default)]
+pub struct WmState {
+    workspaces: Vec<Workspace>,
+    current: usize,
+    page_size: usize,
+    next_id: u64,
+}
+
+impl WmState {
+    pub fn new(page_size: usize) -> Self {
+        let mut s = Self {
+            page_size,
+            current: 1,
+            next_id: 1,
+            ..Default::default()
+        };
+        s.ensure_current();
+        s
+    }
+
+    pub fn page_size(&self) -> usize {
+        self.page_size
+    }
+
+    fn ensure_current(&mut self) {
+        if !self.workspaces.iter().any(|w| w.index == self.current) {
+            self.create_workspace(self.current);
+        }
+    }
+
+    /// Создать (или получить) workspace с номером `index` (0 означает page_size).
+    pub fn goto(&mut self, index: usize) -> Option<&Workspace> {
+        let idx = if index == 0 { self.page_size } else { index };
+        if !self.workspaces.iter().any(|w| w.index == idx) {
+            self.create_workspace(idx);
+        }
+        if self.workspaces.iter().any(|w| w.index == idx) {
+            self.current = idx;
+        }
+        self.workspaces.iter().find(|w| w.index == idx)
+    }
+
+    /// Перейти к текущему workspace.
+    pub fn current(&self) -> Option<&Workspace> {
+        self.workspaces.iter().find(|w| w.index == self.current)
+    }
+
+    fn current_mut(&mut self) -> Option<&mut Workspace> {
+        if let Some(i) = self
+            .workspaces
+            .iter()
+            .position(|w| w.index == self.current)
+        {
+            return self.workspaces.get_mut(i);
+        }
+        None
+    }
+
+    pub fn create_workspace(&mut self, index: usize) -> Workspace {
+        let w = Workspace::new(index);
+        self.workspaces.push(w.clone());
+        w
+    }
+
+    /// Следующий id окна.
+    fn next_window_id(&mut self) -> WindowId {
+        let id = WindowId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// Создать окно (показать в текущем workspace).
+    pub fn spawn(&mut self, app_id: impl Into<String>) -> WindowId {
+        let id = self.next_window_id();
+        let mut w = Window::new(id, app_id);
+        w.title = w.app_id.clone();
+
+        let after = self.current().and_then(|ws| ws.focused_id());
+
+        if let Some(ws) = self.current_mut() {
+            match after {
+                Some(a) if ws.tree.contains(a) => {
+                    ws.tree
+                        .insert(id, Some(a), Split::Horizontal)
+                        .unwrap();
+                }
+                _ => {
+                    ws.tree.insert(id, None, Split::Horizontal).unwrap();
+                }
+            }
+        }
+        id
+    }
+
+    /// Закрыть фокусируемое окно.
+    pub fn close_focused(&mut self) {
+        if let Some(id) = self.current().and_then(|ws| ws.focused_id()) {
+            if let Some(ws) = self.current_mut() {
+                ws.tree.remove(id).ok();
+                ws.floating.retain(|w| w.id != id);
+            }
+        }
+    }
+
+    /// Переключить фокусное окно между tiling и floating.
+    pub fn toggle_floating_focused(&mut self) {
+        let Some(id) = self
+            .current()
+            .and_then(|ws| ws.focused_id())
+        else {
+            return;
+        };
+        let in_tree = self.current().map(|ws| ws.tree.contains(id)).unwrap_or(false);
+        if in_tree {
+            if let Some(ws) = self.current_mut() {
+                ws.tree.remove(id).ok();
+                ws.floating.push(Window {
+                    id,
+                    app_id: String::new(),
+                    title: String::new(),
+                    floating: true,
+                    rect: Rect::new(0, 0, 0, 0),
+                    urgent: false,
+                });
+            }
+        } else {
+            if let Some(ws) = self.current_mut() {
+                ws.floating.retain(|w| w.id != id);
+                ws.tree.insert(id, None, Split::Horizontal).unwrap();
+            }
+        }
+    }
+
+    /// Фокусное окно в направлении dir (смена фокуса).
+    pub fn focus_dir(&mut self, dir: Dir) {
+        let Some(from) = self.current().and_then(|ws| ws.focused_id()) else {
+            return;
+        };
+        let Some(ws) = self.current_mut() else { return };
+        if let Some(neighbor) = ws.tree.neighbor(from, dir) {
+            ws.tree.set_focused(neighbor);
+        }
+    }
+
+    /// Переместить фокусное окно в направлении dir.
+    pub fn move_dir(&mut self, dir: Dir) {
+        let Some(from) = self.current().and_then(|ws| ws.focused_id()) else {
+            return;
+        };
+        let Some(ws) = self.current_mut() else { return };
+        if let Some(to) = ws.tree.neighbor(from, dir) {
+            ws.tree.swap(from, to).ok();
+            ws.tree.set_focused(to);
+        }
+    }
+
+    pub fn window_count(&self) -> usize {
+        self.workspaces
+            .iter()
+            .map(|ws| ws.tree.windows().len() + ws.floating.len())
+            .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_ten_workspaces() {
+        let mut s = WmState::new(10);
+        assert_eq!(s.current().unwrap().index, 1);
+        for i in 1..=10 {
+            assert!(s.goto(i).is_some());
+        }
+    }
+
+    #[test]
+    fn spawn_and_close() {
+        let mut s = WmState::new(10);
+        s.spawn("alacritty");
+        s.spawn("firefox");
+        assert_eq!(s.window_count(), 2);
+        s.close_focused();
+        assert_eq!(s.window_count(), 1);
+    }
+
+    #[test]
+    fn toggle_floating_moves_window() {
+        let mut s = WmState::new(10);
+        let a = s.spawn("alacritty");
+        let id = s.current().unwrap().tree.focused().unwrap();
+        assert_eq!(id, a);
+        s.toggle_floating_focused();
+        let ws = s.current().unwrap();
+        assert!(ws.floating.iter().any(|w| w.id == id));
+        s.toggle_floating_focused();
+        let ws = s.current().unwrap();
+        assert!(ws.tree.contains(id));
+    }
+
+    #[test]
+    fn next_page_creates_workspace_11() {
+        let mut s = WmState::new(10);
+        assert!(s.goto(11).is_some());
+        assert_eq!(s.current().unwrap().index, 11);
+    }
+
+    #[test]
+    fn goto_zero_means_last_of_page() {
+        let mut s = WmState::new(10);
+        assert!(s.goto(0).is_some());
+        assert_eq!(s.current().unwrap().index, 10);
+    }
+}
