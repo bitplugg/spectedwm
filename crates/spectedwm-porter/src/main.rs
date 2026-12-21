@@ -104,3 +104,17 @@ fn convert(src: &str) -> String {
     out.push_str("}\n");
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convert_basic() {
+        let src = "set $mod Mod4\nbindsym $mod+Return exec alacritty\nbindsym $mod+1 workspace number 1\n";
+        let out = convert(src);
+        assert!(out.contains("mod = \"Super\""));
+        assert!(out.contains("[\"Super+Return\"] = \"spawn alacritty\""));
+        assert!(out.contains("[\"Super+1\"] = \"workspace 1\""));
+    }
+}

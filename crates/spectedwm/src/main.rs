@@ -8,6 +8,8 @@ use spectedwm_ipc::{self as ipc, Command, ExecOut};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use std::path::Path;
 
 fn default_socket() -> String {
     std::env::var("XDG_RUNTIME_DIR")
@@ -45,6 +47,8 @@ fn send_error(stream: &mut UnixStream, msg: &str) {
 }
 
 fn ipc_server(socket: &str, state: Arc<Mutex<WmState>>) {
+    // Убираем старый сокет, если он остался от предыдущего запуска.
+    let _ = std::fs::remove_file(socket);
     let listener = match UnixListener::bind(socket) {
         Ok(l) => l,
         Err(e) => {
@@ -125,6 +129,24 @@ fn repl_loop(state: Arc<Mutex<WmState>>) {
     }
 }
 
+fn watch_config(path: &Path, state: Arc<Mutex<WmState>>) {
+    let mut last = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let Ok(meta) = std::fs::metadata(path) else { continue };
+        let Ok(modified) = meta.modified() else { continue };
+        if last.map(|l| modified > l).unwrap_or(true) {
+            if let Ok(c) = Config::load(path) {
+                if let Ok(mut s) = state.lock() {
+                    s.resize_workspaces(c.workspaces);
+                }
+                println!("config reloaded (workspaces: {})", c.workspaces);
+            }
+            last = Some(modified);
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let mut config_path: Option<String> = None;
@@ -194,6 +216,10 @@ fn main() -> std::process::ExitCode {
             s.spawn(prog);
         }
     }
+
+    let cfg_path = path.clone();
+    let watch_state = state.clone();
+    std::thread::spawn(move || watch_config(Path::new(&cfg_path), watch_state));
 
     let srv_state = state.clone();
     std::thread::spawn(move || ipc_server(&socket, srv_state));

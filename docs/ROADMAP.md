@@ -2,19 +2,19 @@
 
 ## Фаза 0 — каркас (завершён)
 
-- [x] Workspace на Rust (`spects-core`): окна, тайлинг-дерево (сплиты), фокус,
+- [x] Workspace на Rust (`spectedwm-core`): окна, тайлинг-дерево (сплиты), фокус,
       перемещения, плавающие окна.
-- [x] Lua-конфиг (`spects-config`) с ключами, темами, autostart.
-- [x] IPC-сокет + REPL (`spects-ipc`): `focus`, `move`, `workspace`, `spawn`,
+- [x] Lua-конфиг (`spectedwm-config`) с ключами, темами, autostart.
+- [x] IPC-сокет + REPL (`spectedwm-ipc`): `focus`, `move`, `workspace`, `spawn`,
       `toggle-floating`, `quit`, `reload`, `status`.
-- [x] Конвертер i3/sway (`spects-porter`).
+- [x] Конвертер i3/sway (`spectedwm-porter`).
 - [x] Заглушки бара, лаунчера, настроек.
 
 ## Фаза 1 — Wayland-бэкенд на Smithay
 
 - [ ] Подключение Smithay: композитор, вывод, ввод (libinput).
+- [x] Живой hot reload конфига (проверка mtime, перечитывание).
 - [ ] Рендер бара поверх Wayland (layer-shell / клиентский рендер).
-- [ ] Живой hot reload конфига (watch файл + перечитывание).
 - [ ] GUI-настройки на основе Smithay.
 
 ## Фаза 2 — фичи

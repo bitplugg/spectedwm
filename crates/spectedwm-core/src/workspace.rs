@@ -59,6 +59,19 @@ impl WmState {
         self.page_size
     }
 
+    /// Пересоздать workspace'ы под новый page_size.
+    pub fn resize_workspaces(&mut self, new_size: usize) {
+        if new_size == 0 {
+            return;
+        }
+        self.workspaces.clear();
+        for i in 1..=new_size {
+            self.create_workspace(i);
+        }
+        self.current = 1;
+        self.ensure_current();
+    }
+
     fn ensure_current(&mut self) {
         if !self.workspaces.iter().any(|w| w.index == self.current) {
             self.create_workspace(self.current);
@@ -191,6 +204,10 @@ impl WmState {
         }
     }
 
+    pub fn workspace_count(&self) -> usize {
+        self.workspaces.len()
+    }
+
     pub fn window_count(&self) -> usize {
         self.workspaces
             .iter()
@@ -241,6 +258,16 @@ mod tests {
         let mut s = WmState::new(10);
         assert!(s.goto(11).is_some());
         assert_eq!(s.current().unwrap().index, 11);
+    }
+
+    #[test]
+    fn resize_workspaces() {
+        let mut s = WmState::new(10);
+        s.spawn("xterm");
+        assert_eq!(s.window_count(), 1);
+        s.resize_workspaces(5);
+        assert_eq!(s.current().unwrap().index, 1);
+        assert_eq!(s.workspace_count(), 5);
     }
 
     #[test]
