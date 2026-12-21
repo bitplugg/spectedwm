@@ -233,3 +233,31 @@ fn main() -> std::process::ExitCode {
 
     std::process::exit(0);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    #[test]
+    fn ipc_server_answers_status() {
+        let dir = std::env::temp_dir().join("spects-ipc-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("test.sock");
+        let _ = std::fs::remove_file(&socket);
+        let state = Arc::new(Mutex::new(WmState::new(10)));
+        let srv = state.clone();
+        let sock = socket.to_string_lossy().into_owned();
+        std::thread::spawn(move || ipc_server(&sock, srv));
+        std::thread::sleep(Duration::from_millis(300));
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream.write_all(b"{\"cmd\":\"status\"}\n").unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut buf = String::new();
+        reader.read_line(&mut buf).unwrap();
+        assert!(buf.contains("\"result\":\"Status\""), "buf={buf}");
+        assert!(buf.contains("\"current\""), "buf={buf}");
+    }
+}
