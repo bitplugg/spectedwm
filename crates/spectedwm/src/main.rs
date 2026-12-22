@@ -229,7 +229,7 @@ fn main() -> std::process::ExitCode {
         std::thread::spawn(move || repl_loop(repl_state));
     }
 
-    backend::run(&config);
+    backend::run();
 
     std::process::exit(0);
 }
