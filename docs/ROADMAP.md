@@ -17,7 +17,9 @@
 - [x] Живой hot reload конфига (проверка mtime, перечитывание).
 - [x] Рендеринг окон (GL через winit/GlesRenderer, отправка frame-колбэков).
 - [x] Ввод: клавиатура и мышь из seat (keyboard.input, pointer → фокус окна).
-- [x] Интеграция с core: xdg_toplevel → окно в WmState (spawn/remove).
+- [x] Интеграция с core: xdg_toplevel → окно в WmState (spawn/remove),
+      title/app_id из xdg_toplevel (title_changed/app_id_changed).
+- [x] Pointer: hit-testing по раскладке workspace (фокус окна под курсором).
 - [ ] Рендер бара поверх Wayland (layer-shell / клиентский рендер).
 - [ ] GUI-настройки на основе Smithay.
 
@@ -34,6 +36,6 @@
 
 ## Фаза 3 — тесты и пакеты
 
-- [x] Юнит-тесты для layout/workspace (есть, 17 штук).
+- [x] Юнит-тесты для layout/workspace (есть, 19 штук).
 - [ ] e2e-тесты в VM (загрузка, окна, хоткеи).
 - [ ] Релизы + пакеты (deb/rpm).

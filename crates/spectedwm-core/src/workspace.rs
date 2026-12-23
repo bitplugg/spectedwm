@@ -2,6 +2,7 @@
 
 use crate::layout::{Dir, Split, SplitTree};
 use crate::window::{Rect, Window, WindowId};
+use std::collections::HashMap;
 
 /// Рабочий стол (workspace).
 #[derive(Debug, Clone)]
@@ -41,6 +42,8 @@ pub struct WmState {
     current: usize,
     page_size: usize,
     next_id: u64,
+    /// Метаданные окон (app_id, title) по id — для бара/статуса/IPC.
+    meta: HashMap<WindowId, (String, String)>,
 }
 
 impl WmState {
@@ -122,8 +125,10 @@ impl WmState {
     /// Создать окно (показать в текущем workspace).
     pub fn spawn(&mut self, app_id: impl Into<String>) -> WindowId {
         let id = self.next_window_id();
-        let mut w = Window::new(id, app_id);
-        w.title = w.app_id.clone();
+        let app_id = app_id.into();
+        let mut w = Window::new(id, app_id.clone());
+        w.title = app_id.clone();
+        self.meta.insert(id, (app_id, w.title.clone()));
 
         let after = self.current().and_then(|ws| ws.focused_id());
 
@@ -145,15 +150,13 @@ impl WmState {
     /// Закрыть фокусируемое окно.
     pub fn close_focused(&mut self) {
         if let Some(id) = self.current().and_then(|ws| ws.focused_id()) {
-            if let Some(ws) = self.current_mut() {
-                ws.tree.remove(id).ok();
-                ws.floating.retain(|w| w.id != id);
-            }
+            self.remove_window(id);
         }
     }
 
     /// Удалить окно по id (из любого workspace'а).
     pub fn remove_window(&mut self, id: WindowId) {
+        self.meta.remove(&id);
         for ws in self.workspaces.iter_mut() {
             if ws.tree.remove(id).is_ok() {
                 return;
@@ -162,6 +165,50 @@ impl WmState {
         for ws in self.workspaces.iter_mut() {
             ws.floating.retain(|w| w.id != id);
         }
+    }
+
+    /// Метаданные окна (app_id, title), если известны.
+    pub fn window_meta(&self, id: WindowId) -> Option<(String, String)> {
+        self.meta.get(&id).cloned()
+    }
+
+    /// Обновить title окна (например, из xdg_toplevel.set_title).
+    pub fn set_window_title(&mut self, id: WindowId, title: impl Into<String>) {
+        let title = title.into();
+        if let Some(m) = self.meta.get_mut(&id) {
+            m.1 = title.clone();
+        }
+        for ws in self.workspaces.iter_mut() {
+            if let Some(w) = ws.floating.iter_mut().find(|w| w.id == id) {
+                w.title = title.clone();
+            }
+        }
+    }
+
+    /// Обновить app_id окна (например, из xdg_toplevel.set_app_id).
+    pub fn set_window_app_id(&mut self, id: WindowId, app_id: impl Into<String>) {
+        let app_id = app_id.into();
+        if let Some(m) = self.meta.get_mut(&id) {
+            m.0 = app_id.clone();
+        }
+        for ws in self.workspaces.iter_mut() {
+            if let Some(w) = ws.floating.iter_mut().find(|w| w.id == id) {
+                w.app_id = app_id.clone();
+            }
+        }
+    }
+
+    /// Раскладка текущего workspace'а для прямоугольника area
+    /// (тайлинг + прямоугольники floating-окон).
+    pub fn compute_current_layout(&mut self, area: Rect) -> HashMap<WindowId, Rect> {
+        let mut out = HashMap::new();
+        if let Some(ws) = self.current_mut() {
+            out = ws.tree.compute(area);
+            for f in &ws.floating {
+                out.insert(f.id, f.rect);
+            }
+        }
+        out
     }
 
     /// Переключить фокусное окно между tiling и floating.
@@ -174,12 +221,14 @@ impl WmState {
         };
         let in_tree = self.current().map(|ws| ws.tree.contains(id)).unwrap_or(false);
         if in_tree {
+            let meta = self.meta.get(&id).cloned();
             if let Some(ws) = self.current_mut() {
                 ws.tree.remove(id).ok();
+                let (app_id, title) = meta.unwrap_or_default();
                 ws.floating.push(Window {
                     id,
-                    app_id: String::new(),
-                    title: String::new(),
+                    app_id,
+                    title,
                     floating: true,
                     rect: Rect::new(0, 0, 0, 0),
                     urgent: false,
@@ -286,6 +335,33 @@ mod tests {
         let c = s.spawn("mpv");
         assert_eq!(s.window_count(), 2);
         s.remove_window(c);
+        assert_eq!(s.window_count(), 1);
+    }
+
+    #[test]
+    fn window_meta_and_layout() {
+        let mut s = WmState::new(10);
+        let a = s.spawn("alacritty");
+        let b = s.spawn("firefox");
+        let (app_id, title) = s.window_meta(a).unwrap();
+        assert_eq!(app_id, "alacritty");
+        s.set_window_title(a, "bash");
+        s.set_window_app_id(b, "org.mozilla.firefox");
+        assert_eq!(s.window_meta(a).unwrap().1, "bash");
+        assert_eq!(s.window_meta(b).unwrap().0, "org.mozilla.firefox");
+
+        let layout = s.compute_current_layout(Rect::new(0, 0, 1920, 1080));
+        assert_eq!(layout.len(), 2);
+        let ra = layout[&a];
+        let rb = layout[&b];
+        assert_eq!(ra.x + ra.w, rb.x);
+        assert_eq!(ra.w + rb.w, 1920);
+        assert!(ra.contains(0, 0));
+        assert!(rb.contains(1919, 1079));
+
+        // удаление чистит метаданные
+        s.remove_window(a);
+        assert!(s.window_meta(a).is_none());
         assert_eq!(s.window_count(), 1);
     }
 
