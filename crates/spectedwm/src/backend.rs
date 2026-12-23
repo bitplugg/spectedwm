@@ -44,6 +44,7 @@ struct App {
     shm_state: ShmState,
     seat_state: SeatState<Self>,
     data_device_state: DataDeviceState,
+    #[allow(dead_code)]
     seat: Seat<Self>,
 }
 
