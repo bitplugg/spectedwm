@@ -14,6 +14,8 @@ use smithay::{
         },
         winit::{self, WinitEvent},
     },
+    backend::input::{InputEvent, KeyboardKeyEvent},
+    input::keyboard::FilterResult,
     delegate_compositor,
     delegate_data_device,
     delegate_seat,
@@ -166,6 +168,8 @@ pub fn run() {
         seat,
     };
 
+    let keyboard = state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
+
     let listener = match ListeningSocket::bind("wayland-5") {
         Ok(l) => l,
         Err(e) => {
@@ -186,7 +190,28 @@ pub fn run() {
 
     loop {
         let _ = winit.dispatch_new_events(|event| match event {
-            WinitEvent::Resized { .. } => {}
+            WinitEvent::Input(event) => match event {
+                InputEvent::Keyboard { event } => {
+                    keyboard.input::<(), _>(
+                        &mut state,
+                        event.key_code(),
+                        event.state(),
+                        0.into(),
+                        0,
+                        |_, _, _| {
+                            //
+                            FilterResult::Forward
+                        },
+                    );
+                }
+                InputEvent::PointerMotionAbsolute { .. } => {
+                    if let Some(surface) = state.xdg_shell_state.toplevel_surfaces().iter().next().cloned() {
+                        let surface = surface.wl_surface().clone();
+                        keyboard.set_focus(&mut state, Some(surface), 0.into());
+                    };
+                }
+                _ => {}
+            },
             _ => (),
         });
 
