@@ -55,7 +55,7 @@ use smithay::{
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 use wayland_server::{
     backend::{ClientId, ClientData, DisconnectReason},
-    protocol::{wl_buffer, wl_seat, wl_surface::WlSurface},
+    protocol::{wl_buffer, wl_output, wl_seat, wl_surface::WlSurface},
     Client, Display, ListeningSocket, Resource,
 };
 
@@ -79,6 +79,10 @@ struct App {
     drag: Option<(WindowId, (f64, f64))>,
     /// Интерактивный ресайз: (окно, рёбра, стартовая позиция, стартовый rect).
     resize: Option<(WindowId, xdg_toplevel::ResizeEdge, (f64, f64), Rect)>,
+    /// Прямоугольник output (обновляется каждый кадр).
+    output_rect: Rect,
+    /// rect до maximize/fullscreen — для восстановления.
+    pre_max_rect: HashMap<WindowId, Rect>,
 }
 
 /// Title toplevel-а (xdg_toplevel.set_title), если клиент его задал.
@@ -136,9 +140,82 @@ impl App {
             .map(|(id, _)| *id);
         if let Some(window_id) = found {
             self.windows.remove(&window_id);
+            self.pre_max_rect.remove(&window_id);
             if let Ok(mut wm) = self.wm.lock() {
                 wm.remove_window(window_id);
             }
+        }
+    }
+
+    /// Maximize: floating-окно занимает весь output; до — запоминаем rect.
+    /// Тайловые окна игнорируются — их раскладкой управляет сплит.
+    fn set_maximized(&mut self, surface: &ToplevelSurface, on: bool) {
+        let Some(id) = self.window_id_of(surface.wl_surface()) else {
+            return;
+        };
+        if on {
+            let floating = self.wm.lock().map(|wm| wm.is_floating(id)).unwrap_or(false);
+            if !floating {
+                return;
+            }
+            if let Ok(mut wm) = self.wm.lock() {
+                if let Some(r) = wm.floating_rect(id) {
+                    if r.w > 0 && r.h > 0 {
+                        self.pre_max_rect.insert(id, r);
+                    }
+                    wm.set_floating_rect(id, self.output_rect);
+                }
+            }
+            let area = self.output_rect;
+            surface.with_pending_state(|st| {
+                st.states.set(xdg_toplevel::State::Maximized);
+                st.size = Some((area.w, area.h).into());
+            });
+            surface.send_configure();
+        } else {
+            let restore = self.pre_max_rect.remove(&id).unwrap_or_default();
+            if let Ok(mut wm) = self.wm.lock() {
+                wm.set_floating_rect(id, restore);
+            }
+            surface.with_pending_state(|st| {
+                st.states.unset(xdg_toplevel::State::Maximized);
+            });
+            surface.send_configure();
+        }
+    }
+
+    /// Fullscreen: окно (при необходимости — сначала floating) на весь output.
+    fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {
+        let Some(id) = self.window_id_of(surface.wl_surface()) else {
+            return;
+        };
+        if on {
+            if let Ok(mut wm) = self.wm.lock() {
+                if !wm.is_floating(id) {
+                    wm.float_window(id);
+                }
+                if let Some(r) = wm.floating_rect(id) {
+                    if r.w > 0 && r.h > 0 && r != self.output_rect {
+                        self.pre_max_rect.insert(id, r);
+                    }
+                }
+                wm.set_floating_rect(id, self.output_rect);
+            }
+            let area = self.output_rect;
+            surface.with_pending_state(|st| {
+                st.states.set(xdg_toplevel::State::Fullscreen);
+                st.size = Some((area.w, area.h).into());
+            });
+            surface.send_configure();
+        } else {
+            let restore = self.pre_max_rect.remove(&id).unwrap_or_default();
+            if let Ok(mut wm) = self.wm.lock() {
+                wm.set_floating_rect(id, restore);
+            }
+            surface.with_pending_state(|st| {
+                st.states.unset(xdg_toplevel::State::Fullscreen);
+            });
+            surface.send_configure();
         }
     }
 
@@ -307,6 +384,22 @@ impl XdgShellHandler for App {
         }
     }
 
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.set_maximized(&surface, true);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.set_maximized(&surface, false);
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<wl_output::WlOutput>) {
+        self.set_fullscreen(&surface, true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.set_fullscreen(&surface, false);
+    }
+
     fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
     fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {}
     fn reposition_request(&mut self, _surface: PopupSurface, _positioner: PositionerState, _token: u32) {}
@@ -404,6 +497,8 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
         pointer_pos: (0.0, 0.0),
         drag: None,
         resize: None,
+        output_rect: Rect::new(0, 0, 0, 0),
+        pre_max_rect: HashMap::new(),
     };
 
     let keyboard = state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
@@ -429,6 +524,7 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
     loop {
         let size = backend.window_size();
         let area = (size.w, size.h);
+        state.output_rect = Rect::new(0, 0, size.w, size.h);
 
         let _ = winit.dispatch_new_events(|event| match event {
             WinitEvent::Input(event) => match event {

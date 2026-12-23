@@ -265,17 +265,24 @@ impl WmState {
 
     /// Переключить фокусное окно между tiling и floating.
     pub fn toggle_floating_focused(&mut self) {
-        let Some(id) = self
-            .current()
-            .and_then(|ws| ws.focused_id())
-        else {
+        let Some(id) = self.current().and_then(|ws| ws.focused_id()) else {
             return;
         };
-        let in_tree = self.current().map(|ws| ws.tree.contains(id)).unwrap_or(false);
-        if in_tree {
-            let meta = self.meta.get(&id).cloned();
-            if let Some(ws) = self.current_mut() {
-                ws.tree.remove(id).ok();
+        if self.is_floating(id) {
+            self.tile_window(id);
+        } else {
+            self.float_window(id);
+        }
+    }
+
+    /// Перенести окно в floating (геометрию задаст раскладка — центр).
+    pub fn float_window(&mut self, id: WindowId) {
+        if self.is_floating(id) {
+            return;
+        }
+        let meta = self.meta.get(&id).cloned();
+        if let Some(ws) = self.current_mut() {
+            if ws.tree.remove(id).is_ok() {
                 let (app_id, title) = meta.unwrap_or_default();
                 ws.floating.push(Window {
                     id,
@@ -287,12 +294,18 @@ impl WmState {
                 });
                 ws.focused = Some(id);
             }
-        } else {
-            if let Some(ws) = self.current_mut() {
-                ws.floating.retain(|w| w.id != id);
-                ws.tree.insert(id, None, Split::Horizontal).unwrap();
-                ws.focused = Some(id);
-            }
+        }
+    }
+
+    /// Вернуть окно из floating в тайлинг.
+    pub fn tile_window(&mut self, id: WindowId) {
+        if !self.is_floating(id) {
+            return;
+        }
+        if let Some(ws) = self.current_mut() {
+            ws.floating.retain(|w| w.id != id);
+            ws.tree.insert(id, None, Split::Horizontal).ok();
+            ws.focused = Some(id);
         }
     }
 
@@ -455,6 +468,28 @@ mod tests {
         s.toggle_floating_focused();
         assert!(!s.is_floating(b));
         assert!(s.floating_rect(b).is_none());
+    }
+
+    #[test]
+    fn float_and_tile_window() {
+        let mut s = WmState::new(10);
+        let a = s.spawn("alacritty");
+        let b = s.spawn("firefox");
+        s.float_window(a);
+        assert!(s.is_floating(a));
+        assert!(!s.is_floating(b));
+        assert_eq!(s.window_count(), 2);
+        // повторный вызов — no-op
+        s.float_window(a);
+        assert_eq!(s.window_count(), 2);
+
+        s.tile_window(a);
+        assert!(!s.is_floating(a));
+        assert!(s.current().unwrap().tree.contains(a));
+        // tile для уже тайлового — no-op
+        s.tile_window(b);
+        assert!(!s.is_floating(b));
+        assert_eq!(s.window_count(), 2);
     }
 
     #[test]
