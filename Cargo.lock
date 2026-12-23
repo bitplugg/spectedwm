@@ -651,6 +651,8 @@ dependencies = [
  "spectedwm-config",
  "spectedwm-core",
  "spectedwm-ipc",
+ "wayland-protocols",
+ "wayland-server",
 ]
 
 [[package]]
