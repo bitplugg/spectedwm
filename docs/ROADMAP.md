@@ -20,6 +20,8 @@
 - [x] Интеграция с core: xdg_toplevel → окно в WmState (spawn/remove),
       title/app_id из xdg_toplevel (title_changed/app_id_changed).
 - [x] Pointer: hit-testing по раскладке workspace (фокус окна под курсором).
+- [x] Плавающие окна: move/resize_request от клиента + drag/resize мышью,
+      дефолтная центрированная геометрия, рендер окон по их позициям.
 - [ ] Рендер бара поверх Wayland (layer-shell / клиентский рендер).
 - [ ] GUI-настройки на основе Smithay.
 
@@ -36,6 +38,6 @@
 
 ## Фаза 3 — тесты и пакеты
 
-- [x] Юнит-тесты для layout/workspace (есть, 19 штук).
+- [x] Юнит-тесты для layout/workspace (есть, 20 штук).
 - [ ] e2e-тесты в VM (загрузка, окна, хоткеи).
 - [ ] Релизы + пакеты (deb/rpm).

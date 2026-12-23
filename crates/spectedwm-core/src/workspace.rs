@@ -12,6 +12,8 @@ pub struct Workspace {
     pub tree: SplitTree,
     /// Плавающие окна.
     pub floating: Vec<Window>,
+    /// Последнее фокусное окно (в любом контейнере: тайлинг или floating).
+    pub focused: Option<WindowId>,
 }
 
 impl Workspace {
@@ -20,18 +22,21 @@ impl Workspace {
             index,
             tree: SplitTree::new(),
             floating: Vec::new(),
+            focused: None,
         }
     }
 
     /// Текущий фокус: последний, иначе первый.
     pub fn focused_id(&self) -> Option<WindowId> {
+        if let Some(id) = self.focused {
+            if self.tree.contains(id) || self.floating.iter().any(|w| w.id == id) {
+                return Some(id);
+            }
+        }
         if let Some(id) = self.tree.focused() {
             return Some(id);
         }
-        if let Some(last) = self.floating.last() {
-            return Some(last.id);
-        }
-        None
+        self.floating.last().map(|w| w.id)
     }
 }
 
@@ -143,6 +148,7 @@ impl WmState {
                     ws.tree.insert(id, None, Split::Horizontal).unwrap();
                 }
             }
+            ws.focused = Some(id);
         }
         id
     }
@@ -204,11 +210,57 @@ impl WmState {
         let mut out = HashMap::new();
         if let Some(ws) = self.current_mut() {
             out = ws.tree.compute(area);
-            for f in &ws.floating {
+            for f in ws.floating.iter_mut() {
+                if f.rect.w <= 0 || f.rect.h <= 0 {
+                    // Окно только что стало плавающим — центрируем (60% area).
+                    let w = (area.w * 3 / 5).max(100);
+                    let h = (area.h * 3 / 5).max(100);
+                    f.rect = Rect::new(
+                        area.x + (area.w - w) / 2,
+                        area.y + (area.h - h) / 2,
+                        w,
+                        h,
+                    );
+                }
                 out.insert(f.id, f.rect);
             }
         }
         out
+    }
+
+    /// Плавающее ли окно (в любом workspace).
+    pub fn is_floating(&self, id: WindowId) -> bool {
+        self.workspaces
+            .iter()
+            .any(|ws| ws.floating.iter().any(|w| w.id == id))
+    }
+
+    /// Прямоугольник плавающего окна (None — окно не плавающее).
+    pub fn floating_rect(&self, id: WindowId) -> Option<Rect> {
+        self.workspaces
+            .iter()
+            .find_map(|ws| ws.floating.iter().find(|w| w.id == id).map(|w| w.rect))
+    }
+
+    /// Сдвинуть плавающее окно на (dx, dy).
+    pub fn move_floating(&mut self, id: WindowId, dx: i32, dy: i32) {
+        for ws in self.workspaces.iter_mut() {
+            if let Some(w) = ws.floating.iter_mut().find(|w| w.id == id) {
+                w.rect.x += dx;
+                w.rect.y += dy;
+                return;
+            }
+        }
+    }
+
+    /// Задать прямоугольник плавающего окна (resize/перетаскивание).
+    pub fn set_floating_rect(&mut self, id: WindowId, rect: Rect) {
+        for ws in self.workspaces.iter_mut() {
+            if let Some(w) = ws.floating.iter_mut().find(|w| w.id == id) {
+                w.rect = rect;
+                return;
+            }
+        }
     }
 
     /// Переключить фокусное окно между tiling и floating.
@@ -233,11 +285,13 @@ impl WmState {
                     rect: Rect::new(0, 0, 0, 0),
                     urgent: false,
                 });
+                ws.focused = Some(id);
             }
         } else {
             if let Some(ws) = self.current_mut() {
                 ws.floating.retain(|w| w.id != id);
                 ws.tree.insert(id, None, Split::Horizontal).unwrap();
+                ws.focused = Some(id);
             }
         }
     }
@@ -250,6 +304,7 @@ impl WmState {
         let Some(ws) = self.current_mut() else { return };
         if let Some(neighbor) = ws.tree.neighbor(from, dir) {
             ws.tree.set_focused(neighbor);
+            ws.focused = Some(neighbor);
         }
     }
 
@@ -262,6 +317,7 @@ impl WmState {
         if let Some(to) = ws.tree.neighbor(from, dir) {
             ws.tree.swap(from, to).ok();
             ws.tree.set_focused(to);
+            ws.focused = Some(to);
         }
     }
 
@@ -345,6 +401,7 @@ mod tests {
         let b = s.spawn("firefox");
         let (app_id, title) = s.window_meta(a).unwrap();
         assert_eq!(app_id, "alacritty");
+        assert_eq!(title, "alacritty");
         s.set_window_title(a, "bash");
         s.set_window_app_id(b, "org.mozilla.firefox");
         assert_eq!(s.window_meta(a).unwrap().1, "bash");
@@ -363,6 +420,41 @@ mod tests {
         s.remove_window(a);
         assert!(s.window_meta(a).is_none());
         assert_eq!(s.window_count(), 1);
+    }
+
+    #[test]
+    fn floating_geometry_and_drag() {
+        let mut s = WmState::new(10);
+        let a = s.spawn("alacritty");
+        let b = s.spawn("firefox");
+        s.toggle_floating_focused(); // b -> floating
+        assert!(s.is_floating(b));
+        assert!(!s.is_floating(a));
+        assert!(s.floating_rect(a).is_none());
+
+        // первая раскладка задаёт центрированный rect и сохраняет его
+        let area = Rect::new(0, 0, 1920, 1080);
+        let layout = s.compute_current_layout(area);
+        let rb = layout[&b];
+        assert!(rb.w > 0 && rb.h > 0);
+        assert_eq!(s.floating_rect(b), Some(rb));
+
+        // перетаскивание
+        s.move_floating(b, 100, 50);
+        let moved = s.floating_rect(b).unwrap();
+        assert_eq!(moved.x, rb.x + 100);
+        assert_eq!(moved.y, rb.y + 50);
+
+        // ресайз
+        s.set_floating_rect(b, Rect::new(10, 10, 640, 480));
+        assert_eq!(s.floating_rect(b), Some(Rect::new(10, 10, 640, 480)));
+        let layout = s.compute_current_layout(area);
+        assert_eq!(layout[&b], Rect::new(10, 10, 640, 480));
+
+        // возврат в тайлинг
+        s.toggle_floating_focused();
+        assert!(!s.is_floating(b));
+        assert!(s.floating_rect(b).is_none());
     }
 
     #[test]

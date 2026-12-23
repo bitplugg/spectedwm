@@ -13,7 +13,7 @@ use spectedwm_core::workspace::WmState;
 
 use smithay::{
     backend::{
-        input::{AbsolutePositionEvent, InputEvent, KeyboardKeyEvent},
+        input::{AbsolutePositionEvent, ButtonState, InputEvent, KeyboardKeyEvent, PointerButtonEvent},
         renderer::{
             element::{
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
@@ -73,6 +73,12 @@ struct App {
     windows: HashMap<WindowId, WlSurface>,
     /// Счётчик toplevel-ов для генерации app_id.
     toplevel_count: u64,
+    /// Текущая позиция указателя (физические координаты окна).
+    pointer_pos: (f64, f64),
+    /// Интерактивное перетаскивание: (окно, последняя позиция указателя).
+    drag: Option<(WindowId, (f64, f64))>,
+    /// Интерактивный ресайз: (окно, рёбра, стартовая позиция, стартовый rect).
+    resize: Option<(WindowId, xdg_toplevel::ResizeEdge, (f64, f64), Rect)>,
 }
 
 /// Title toplevel-а (xdg_toplevel.set_title), если клиент его задал.
@@ -154,20 +160,20 @@ impl App {
     }
 }
 
-/// Фокус окна под указателем: hit-testing по раскладке текущего workspace'а.
-fn focus_at(state: &mut App, keyboard: &KeyboardHandle<App>, pos: (f64, f64), area: (i32, i32)) {
+/// Окно под указателем: hit-testing по раскладке текущего workspace'а.
+fn window_at(state: &mut App, pos: (f64, f64), area: (i32, i32)) -> Option<WindowId> {
     let rect = Rect::new(0, 0, area.0, area.1);
-    let hit = {
-        let mut wm = match state.wm.lock() {
-            Ok(w) => w,
-            Err(_) => return,
-        };
-        let layout = wm.compute_current_layout(rect);
-        layout
-            .iter()
-            .find(|(_, r)| r.contains(pos.0 as i32, pos.1 as i32))
-            .map(|(id, _)| *id)
-    };
+    let mut wm = state.wm.lock().ok()?;
+    let layout = wm.compute_current_layout(rect);
+    layout
+        .iter()
+        .find(|(_, r)| r.contains(pos.0 as i32, pos.1 as i32))
+        .map(|(id, _)| *id)
+}
+
+/// Фокус окна под указателем (или первого toplevel, если пусто).
+fn focus_at(state: &mut App, keyboard: &KeyboardHandle<App>, pos: (f64, f64), area: (i32, i32)) {
+    let hit = window_at(state, pos, area);
     let surface = match hit {
         Some(id) => state.windows.get(&id).cloned(),
         // Нет попадания — фокусируем первое toplevel-окно (курсор над фоном).
@@ -180,6 +186,63 @@ fn focus_at(state: &mut App, keyboard: &KeyboardHandle<App>, pos: (f64, f64), ar
     };
     if let Some(surface) = surface {
         keyboard.set_focus(state, Some(surface), 0.into());
+    }
+}
+
+/// Применить интерактивный ресайз плавающего окна к текущей позиции указателя.
+fn apply_resize(state: &mut App) {
+    let Some((id, edges, start, start_rect)) = state.resize else {
+        return;
+    };
+    let (px, py) = state.pointer_pos;
+    let dx = (px - start.0) as i32;
+    let dy = (py - start.1) as i32;
+    let mut r = start_rect;
+    match edges {
+        xdg_toplevel::ResizeEdge::Left => {
+            r.x += dx;
+            r.w -= dx;
+        }
+        xdg_toplevel::ResizeEdge::Right => {
+            r.w += dx;
+        }
+        xdg_toplevel::ResizeEdge::Top => {
+            r.y += dy;
+            r.h -= dy;
+        }
+        xdg_toplevel::ResizeEdge::Bottom => {
+            r.h += dy;
+        }
+        xdg_toplevel::ResizeEdge::TopLeft => {
+            r.x += dx;
+            r.w -= dx;
+            r.y += dy;
+            r.h -= dy;
+        }
+        xdg_toplevel::ResizeEdge::TopRight => {
+            r.w += dx;
+            r.y += dy;
+            r.h -= dy;
+        }
+        xdg_toplevel::ResizeEdge::BottomLeft => {
+            r.x += dx;
+            r.w -= dx;
+            r.h += dy;
+        }
+        xdg_toplevel::ResizeEdge::BottomRight => {
+            r.w += dx;
+            r.h += dy;
+        }
+        _ => {}
+    }
+    if r.w < 50 {
+        r.w = 50;
+    }
+    if r.h < 50 {
+        r.h = 50;
+    }
+    if let Ok(mut wm) = state.wm.lock() {
+        wm.set_floating_rect(id, r);
     }
 }
 
@@ -210,6 +273,38 @@ impl XdgShellHandler for App {
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         self.sync_window_meta(&surface);
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        // Клиент начал перетаскивание (например, CSD-заголовок): ведём окно за указателем.
+        let Some(id) = self.window_id_of(surface.wl_surface()) else {
+            return;
+        };
+        let floating = self.wm.lock().map(|wm| wm.is_floating(id)).unwrap_or(false);
+        if floating {
+            self.drag = Some((id, self.pointer_pos));
+        }
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: wl_seat::WlSeat,
+        _serial: Serial,
+        edges: xdg_toplevel::ResizeEdge,
+    ) {
+        let Some(id) = self.window_id_of(surface.wl_surface()) else {
+            return;
+        };
+        let rect = self
+            .wm
+            .lock()
+            .ok()
+            .and_then(|wm| wm.floating_rect(id))
+            .filter(|r| r.w > 0 && r.h > 0);
+        if let Some(rect) = rect {
+            self.resize = Some((id, edges, self.pointer_pos, rect));
+        }
     }
 
     fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
@@ -306,6 +401,9 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
         wm: wm_state,
         windows: HashMap::new(),
         toplevel_count: 0,
+        pointer_pos: (0.0, 0.0),
+        drag: None,
+        resize: None,
     };
 
     let keyboard = state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
@@ -327,8 +425,6 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
     };
 
     let start_time = std::time::Instant::now();
-    // Текущая позиция указателя (физические координаты окна) — для кликов.
-    let mut pointer_pos: (f64, f64) = (0.0, 0.0);
 
     loop {
         let size = backend.window_size();
@@ -351,12 +447,31 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
                 }
                 InputEvent::PointerMotionAbsolute { event } => {
                     let p = event.position();
-                    pointer_pos = (p.x, p.y);
-                    focus_at(&mut state, &keyboard, pointer_pos, area);
+                    let prev = state.pointer_pos;
+                    state.pointer_pos = (p.x, p.y);
+                    if let Some((id, _)) = state.drag {
+                        // Перетаскивание плавающего окна за указателем.
+                        let dx = (p.x - prev.0) as i32;
+                        let dy = (p.y - prev.1) as i32;
+                        state.drag = Some((id, (p.x, p.y)));
+                        if let Ok(mut wm) = state.wm.lock() {
+                            wm.move_floating(id, dx, dy);
+                        }
+                    } else if state.resize.is_some() {
+                        apply_resize(&mut state);
+                    } else {
+                        let pos = state.pointer_pos;
+                        focus_at(&mut state, &keyboard, pos, area);
+                    }
                 }
-                InputEvent::PointerButton { .. } => {
+                InputEvent::PointerButton { event } => {
+                    if matches!(event.state(), ButtonState::Released) {
+                        state.drag = None;
+                        state.resize = None;
+                    }
                     // Клик: фокус окна под указателем (по последней позиции).
-                    focus_at(&mut state, &keyboard, pointer_pos, area);
+                    let pos = state.pointer_pos;
+                    focus_at(&mut state, &keyboard, pos, area);
                 }
                 _ => {}
             },
@@ -366,15 +481,29 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
         let damage = Rectangle::from_size(size);
         {
             let (renderer, mut framebuffer) = backend.bind().unwrap();
+            // Раскладка текущего workspace'а — позиционируем окна (тил + floating).
+            let layout = state
+                .wm
+                .lock()
+                .ok()
+                .map(|mut wm| wm.compute_current_layout(Rect::new(0, 0, size.w, size.h)));
             let elements = state
                 .xdg_shell_state
                 .toplevel_surfaces()
                 .iter()
                 .flat_map(|surface| {
+                    let sid = surface.wl_surface().id();
+                    let pos = state
+                        .windows
+                        .iter()
+                        .find(|(_, s)| s.id() == sid)
+                        .and_then(|(id, _)| layout.as_ref().and_then(|l| l.get(id)))
+                        .map(|r| (r.x, r.y))
+                        .unwrap_or((0, 0));
                     render_elements_from_surface_tree(
                         renderer,
                         surface.wl_surface(),
-                        (0, 0),
+                        pos,
                         1.0,
                         1.0,
                         Kind::Unspecified,
