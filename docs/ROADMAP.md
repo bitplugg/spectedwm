@@ -15,6 +15,9 @@
 - [x] Подключение Smithay: каркас (сессия, приём клиентов, dispatch).
 - [x] xdg_wm_base / xdg_shell, shm, буферы (handler-инфраструктура).
 - [x] Живой hot reload конфига (проверка mtime, перечитывание).
+- [x] Рендеринг окон (GL через winit/GlesRenderer, отправка frame-колбэков).
+- [x] Ввод: клавиатура и мышь из seat (keyboard.input, pointer → фокус окна).
+- [x] Интеграция с core: xdg_toplevel → окно в WmState (spawn/remove).
 - [ ] Рендер бара поверх Wayland (layer-shell / клиентский рендер).
 - [ ] GUI-настройки на основе Smithay.
 
@@ -31,6 +34,6 @@
 
 ## Фаза 3 — тесты и пакеты
 
-- [ ] Юнит-тесты для layout/workspace (есть, 11 штук).
+- [x] Юнит-тесты для layout/workspace (есть, 17 штук).
 - [ ] e2e-тесты в VM (загрузка, окна, хоткеи).
 - [ ] Релизы + пакеты (deb/rpm).

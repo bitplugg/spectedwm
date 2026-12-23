@@ -152,6 +152,18 @@ impl WmState {
         }
     }
 
+    /// Удалить окно по id (из любого workspace'а).
+    pub fn remove_window(&mut self, id: WindowId) {
+        for ws in self.workspaces.iter_mut() {
+            if ws.tree.remove(id).is_ok() {
+                return;
+            }
+        }
+        for ws in self.workspaces.iter_mut() {
+            ws.floating.retain(|w| w.id != id);
+        }
+    }
+
     /// Переключить фокусное окно между tiling и floating.
     pub fn toggle_floating_focused(&mut self) {
         let Some(id) = self
@@ -258,6 +270,23 @@ mod tests {
         let mut s = WmState::new(10);
         assert!(s.goto(11).is_some());
         assert_eq!(s.current().unwrap().index, 11);
+    }
+
+    #[test]
+    fn remove_window_by_id() {
+        let mut s = WmState::new(10);
+        let a = s.spawn("alacritty");
+        let b = s.spawn("firefox");
+        assert_eq!(s.window_count(), 2);
+        s.remove_window(a);
+        assert_eq!(s.window_count(), 1);
+        assert!(s.current().unwrap().tree.contains(b));
+        // удаление из floating
+        s.toggle_floating_focused();
+        let c = s.spawn("mpv");
+        assert_eq!(s.window_count(), 2);
+        s.remove_window(c);
+        assert_eq!(s.window_count(), 1);
     }
 
     #[test]

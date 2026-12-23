@@ -229,7 +229,7 @@ fn main() -> std::process::ExitCode {
         std::thread::spawn(move || repl_loop(repl_state));
     }
 
-    backend::run();
+    backend::run(state);
 
     std::process::exit(0);
 }
@@ -237,7 +237,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 

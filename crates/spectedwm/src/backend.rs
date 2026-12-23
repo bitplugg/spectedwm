@@ -1,29 +1,36 @@
-//! Wayland-бэкенд на базе Smithay (каркас с xdg_shell, shm, seat, буферами и рендерингом).
+//! Wayland-бэкенд на базе Smithay: xdg_shell, shm, seat, буферы, рендеринг,
+//! обработка ввода и интеграция с ядром (spectedwm-core).
 
-use std::{os::unix::io::OwnedFd, sync::Arc};
+use std::{
+    collections::HashMap,
+    os::unix::io::OwnedFd,
+    sync::{Arc, Mutex},
+};
+
+use spectedwm_core::window::WindowId;
+use spectedwm_core::workspace::WmState;
 
 use smithay::{
     backend::{
+        input::{InputEvent, KeyboardKeyEvent},
         renderer::{
             element::{
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 Kind,
             },
+            gles::GlesRenderer,
             utils::{draw_render_elements, on_commit_buffer_handler},
             Color32F, Frame, Renderer,
         },
         winit::{self, WinitEvent},
     },
-    backend::input::{InputEvent, KeyboardKeyEvent},
-    input::keyboard::FilterResult,
     delegate_compositor,
     delegate_data_device,
     delegate_seat,
     delegate_shm,
     delegate_xdg_shell,
-    input::{Seat, SeatHandler, SeatState},
+    input::{keyboard::FilterResult, Seat, SeatHandler, SeatState},
     utils::{Rectangle, Serial, Transform},
-    backend::renderer::gles::GlesRenderer,
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -40,13 +47,9 @@ use smithay::{
 };
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 use wayland_server::{
-    backend::{ClientData, ClientId, DisconnectReason},
-    protocol::{
-        wl_buffer,
-        wl_seat,
-        wl_surface::{self, WlSurface},
-    },
-    Client, Display, ListeningSocket,
+    backend::{ClientId, ClientData, DisconnectReason, ObjectId},
+    protocol::{wl_buffer, wl_seat, wl_surface::WlSurface},
+    Client, Display, ListeningSocket, Resource,
 };
 
 struct App {
@@ -57,6 +60,37 @@ struct App {
     data_device_state: DataDeviceState,
     #[allow(dead_code)]
     seat: Seat<Self>,
+    /// Состояние ядра (окна, workspace'ы) — общий с IPC/REPL/баром.
+    wm: Arc<Mutex<WmState>>,
+    /// Соответствие wl_surface -> окно ядра.
+    toplevels: HashMap<ObjectId, WindowId>,
+    /// Счётчик toplevel-ов для генерации app_id.
+    toplevel_count: u64,
+}
+
+impl App {
+    /// Регистрация нового toplevel-окна в ядре (tiling-модель).
+    fn register_toplevel(&mut self, surface: &ToplevelSurface) {
+        let n = self.toplevel_count;
+        self.toplevel_count += 1;
+        let app_id = format!("toplevel-{n}");
+        let key = surface.wl_surface().id();
+        let window_id = match self.wm.lock() {
+            Ok(mut wm) => wm.spawn(app_id),
+            Err(_) => return,
+        };
+        self.toplevels.insert(key, window_id);
+    }
+
+    /// Удаление toplevel-окна из ядра при уничтожении поверхности.
+    fn unregister_toplevel(&mut self, surface: &ToplevelSurface) {
+        let key = surface.wl_surface().id();
+        if let Some(window_id) = self.toplevels.remove(&key) {
+            if let Ok(mut wm) = self.wm.lock() {
+                wm.remove_window(window_id);
+            }
+        }
+    }
 }
 
 impl BufferHandler for App {
@@ -69,10 +103,15 @@ impl XdgShellHandler for App {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        self.register_toplevel(&surface);
         surface.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Activated);
         });
         surface.send_configure();
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.unregister_toplevel(&surface);
     }
 
     fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
@@ -144,7 +183,7 @@ delegate_shm!(App);
 delegate_seat!(App);
 delegate_xdg_shell!(App);
 
-pub fn run() {
+pub fn run(wm_state: Arc<Mutex<WmState>>) {
     let mut display: Display<App> = match Display::new() {
         Ok(d) => d,
         Err(e) => {
@@ -166,6 +205,9 @@ pub fn run() {
         seat_state,
         data_device_state: DataDeviceState::new::<App>(&dh),
         seat,
+        wm: wm_state,
+        toplevels: HashMap::new(),
+        toplevel_count: 0,
     };
 
     let keyboard = state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
@@ -204,7 +246,8 @@ pub fn run() {
                         },
                     );
                 }
-                InputEvent::PointerMotionAbsolute { .. } => {
+                InputEvent::PointerMotionAbsolute { .. } | InputEvent::PointerButton { .. } => {
+                    // Наведение/клик мышью: фокусируем первое toplevel-окно.
                     if let Some(surface) = state.xdg_shell_state.toplevel_surfaces().iter().next().cloned() {
                         let surface = surface.wl_surface().clone();
                         keyboard.set_focus(&mut state, Some(surface), 0.into());
@@ -269,7 +312,7 @@ pub fn run() {
     }
 }
 
-pub fn send_frames_surface_tree(surface: &wl_surface::WlSurface, time: u32) {
+pub fn send_frames_surface_tree(surface: &WlSurface, time: u32) {
     with_surface_tree_downward(
         surface,
         (),
