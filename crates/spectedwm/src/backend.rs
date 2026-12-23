@@ -1,22 +1,32 @@
-//! Wayland-бэкенд на базе Smithay (каркас с xdg_shell, shm, seat, буферами).
-//!
-//! Портировано из примера smithay (examples/minimal.rs): без winit-цикла
-//! и рендеринга — только инфраструктура композитора.
+//! Wayland-бэкенд на базе Smithay (каркас с xdg_shell, shm, seat, буферами и рендерингом).
 
 use std::{os::unix::io::OwnedFd, sync::Arc};
 
 use smithay::{
+    backend::{
+        renderer::{
+            element::{
+                surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+                Kind,
+            },
+            utils::{draw_render_elements, on_commit_buffer_handler},
+            Color32F, Frame, Renderer,
+        },
+        winit::{self, WinitEvent},
+    },
     delegate_compositor,
     delegate_data_device,
     delegate_seat,
     delegate_shm,
     delegate_xdg_shell,
     input::{Seat, SeatHandler, SeatState},
-    utils::Serial,
+    utils::{Rectangle, Serial, Transform},
+    backend::renderer::gles::GlesRenderer,
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState,
+            with_surface_tree_downward, CompositorClientState, CompositorHandler, CompositorState,
+            SurfaceAttributes, TraversalAction,
         },
         selection::{
             data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
@@ -26,14 +36,13 @@ use smithay::{
         shm::{ShmHandler, ShmState},
     },
 };
-use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 use wayland_server::{
     backend::{ClientData, ClientId, DisconnectReason},
     protocol::{
         wl_buffer,
         wl_seat,
-        wl_surface::WlSurface,
+        wl_surface::{self, WlSurface},
     },
     Client, Display, ListeningSocket,
 };
@@ -165,9 +174,54 @@ pub fn run() {
         }
     };
 
+    let (mut backend, mut winit) = match winit::init::<smithay::backend::renderer::gles::GlesRenderer>() {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("ошибка инициализации рендерера: {e}");
+            return;
+        }
+    };
+
+    let start_time = std::time::Instant::now();
+
     loop {
-        match listener.accept() {
-            Ok(Some(stream)) => {
+        let _ = winit.dispatch_new_events(|event| match event {
+            WinitEvent::Resized { .. } => {}
+            _ => (),
+        });
+
+        let size = backend.window_size();
+        let damage = Rectangle::from_size(size);
+        {
+            let (renderer, mut framebuffer) = backend.bind().unwrap();
+            let elements = state
+                .xdg_shell_state
+                .toplevel_surfaces()
+                .iter()
+                .flat_map(|surface| {
+                    render_elements_from_surface_tree(
+                        renderer,
+                        surface.wl_surface(),
+                        (0, 0),
+                        1.0,
+                        1.0,
+                        Kind::Unspecified,
+                    )
+                })
+                .collect::<Vec<WaylandSurfaceRenderElement<GlesRenderer>>>();
+
+            let mut frame = renderer
+                .render(&mut framebuffer, size, Transform::Flipped180)
+                .unwrap();
+            frame.clear(Color32F::new(0.1, 0.0, 0.0, 1.0), &[damage]).unwrap();
+            draw_render_elements(&mut frame, 1.0, &elements, &[damage]).unwrap();
+            let _ = frame.finish().unwrap();
+
+            for surface in state.xdg_shell_state.toplevel_surfaces() {
+                send_frames_surface_tree(surface.wl_surface(), start_time.elapsed().as_millis() as u32);
+            }
+
+            if let Ok(Some(stream)) = listener.accept() {
                 match display.handle().insert_client(stream, Arc::new(ClientState::default())) {
                     Ok(client) => {
                         eprintln!("подключён клиент: {client:?}");
@@ -175,20 +229,39 @@ pub fn run() {
                     Err(e) => eprintln!("ошибка вставки клиента: {e}"),
                 }
             }
-            Ok(None) => continue,
-            Err(e) => {
-                eprintln!("ошибка accept: {e}");
+
+            if let Err(e) = display.dispatch_clients(&mut state) {
+                eprintln!("ошибка диспатча: {e}");
+                break;
+            }
+            if let Err(e) = display.flush_clients() {
+                eprintln!("ошибка flush: {e}");
                 break;
             }
         }
 
-        if let Err(e) = display.dispatch_clients(&mut state) {
-            eprintln!("ошибка диспатча: {e}");
-            break;
-        }
-        if let Err(e) = display.flush_clients() {
-            eprintln!("ошибка flush: {e}");
-            break;
-        }
+        backend.submit(Some(&[damage])).unwrap();
     }
+}
+
+pub fn send_frames_surface_tree(surface: &wl_surface::WlSurface, time: u32) {
+    with_surface_tree_downward(
+        surface,
+        (),
+        |_, _, &()| TraversalAction::DoChildren(()),
+        |_surf, states, &()| {
+            // the surface may not have any user_data if it is a subsurface and has not
+            // yet been commited
+            for callback in states
+                .cached_state
+                .get::<SurfaceAttributes>()
+                .current()
+                .frame_callbacks
+                .drain(..)
+            {
+                callback.done(time);
+            }
+        },
+        |_, _, &()| true,
+    )
 }
