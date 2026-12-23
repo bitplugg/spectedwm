@@ -11,6 +11,6 @@ serde_json = { workspace = true }
 spectedwm-core = { path = "../spectedwm-core" }
 spectedwm-config = { path = "../spectedwm-config" }
 spectedwm-ipc = { path = "../spectedwm-ipc" }
-smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "backend_winit", "renderer_gl", "backend_libinput"] }
+smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "desktop", "backend_winit", "renderer_gl", "backend_libinput"] }
 wayland-server = "0.31"
 wayland-protocols = "0.32"

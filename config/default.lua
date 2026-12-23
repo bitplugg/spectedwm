@@ -16,15 +16,13 @@ spectedwm = {
     ["Super+Shift+Alt+Left"] = "move left",
   },
 
-  autostart = {
-    "waybar",
-    "alacritty",
-  },
+  -- Программы, запускаемые при старте (через sh -c).
+  autostart = {},
 
+  -- Собственный бар spectedwm (wlr-layer-shell).
   bar = {
     enabled = true,
     position = "top",
-    status_command = "waybar",
   },
 
   decorations = {

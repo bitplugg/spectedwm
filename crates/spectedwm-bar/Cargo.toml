@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Status bar for spectedwm"
+description = "Status bar for spectedwm (wlr-layer-shell client)"
 
 [dependencies]
 serde_json = { workspace = true }
+wayland-client = "0.31.10"
+wayland-protocols-wlr = { version = "0.3.8", features = ["client"] }
+fontdue = "0.8"
+memmap2 = "0.9"
+libc = "0.2"

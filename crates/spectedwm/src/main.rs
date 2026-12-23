@@ -211,25 +211,20 @@ fn main() -> std::process::ExitCode {
 
     let state = Arc::new(Mutex::new(WmState::new(config.workspaces)));
 
-    for prog in &config.autostart {
-        if let Ok(mut s) = state.lock() {
-            s.spawn(prog);
-        }
-    }
-
     let cfg_path = path.clone();
     let watch_state = state.clone();
     std::thread::spawn(move || watch_config(Path::new(&cfg_path), watch_state));
 
     let srv_state = state.clone();
-    std::thread::spawn(move || ipc_server(&socket, srv_state));
+    let ipc_sock = socket.clone();
+    std::thread::spawn(move || ipc_server(&ipc_sock, srv_state));
 
     if config.enable_repl {
         let repl_state = state.clone();
         std::thread::spawn(move || repl_loop(repl_state));
     }
 
-    backend::run(state);
+    backend::run(state, &config, &socket);
 
     std::process::exit(0);
 }

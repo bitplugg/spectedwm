@@ -27,13 +27,19 @@ use smithay::{
     },
     delegate_compositor,
     delegate_data_device,
+    delegate_layer_shell,
+    delegate_output,
     delegate_seat,
     delegate_shm,
     delegate_xdg_shell,
+    desktop::{
+        layer_map_for_output, LayerSurface as DesktopLayerSurface, PopupKind, PopupManager,
+    },
     input::{
         keyboard::{FilterResult, KeyboardHandle},
         Seat, SeatHandler, SeatState,
     },
+    output::{Mode, Output, PhysicalProperties, Subpixel},
     utils::{Rectangle, Serial, Transform},
     wayland::{
         buffer::BufferHandler,
@@ -45,9 +51,15 @@ use smithay::{
             data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
             SelectionHandler,
         },
-        shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
+        shell::{
+            wlr_layer::{
+                Layer, LayerSurface as WlrLayerSurface, LayerSurfaceConfigure,
+                WlrLayerShellHandler, WlrLayerShellState,
+            },
+            xdg::{
+                PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+                XdgToplevelSurfaceData,
+            },
         },
         shm::{ShmHandler, ShmState},
     },
@@ -83,6 +95,12 @@ struct App {
     output_rect: Rect,
     /// rect до maximize/fullscreen — для восстановления.
     pre_max_rect: HashMap<WindowId, Rect>,
+    /// wl_output: layer-shell (бар) и fullscreen-запросы.
+    output: Output,
+    /// Протокол wlr-layer-shell (бар, оверлеи).
+    layer_shell_state: WlrLayerShellState,
+    /// Трекинг xdg-popup (меню и т.п.).
+    popup_manager: PopupManager,
 }
 
 /// Title toplevel-а (xdg_toplevel.set_title), если клиент его задал.
@@ -238,10 +256,9 @@ impl App {
 }
 
 /// Окно под указателем: hit-testing по раскладке текущего workspace'а.
-fn window_at(state: &mut App, pos: (f64, f64), area: (i32, i32)) -> Option<WindowId> {
-    let rect = Rect::new(0, 0, area.0, area.1);
+fn window_at(state: &mut App, pos: (f64, f64), area: Rect) -> Option<WindowId> {
     let mut wm = state.wm.lock().ok()?;
-    let layout = wm.compute_current_layout(rect);
+    let layout = wm.compute_current_layout(area);
     layout
         .iter()
         .find(|(_, r)| r.contains(pos.0 as i32, pos.1 as i32))
@@ -249,7 +266,7 @@ fn window_at(state: &mut App, pos: (f64, f64), area: (i32, i32)) -> Option<Windo
 }
 
 /// Фокус окна под указателем (или первого toplevel, если пусто).
-fn focus_at(state: &mut App, keyboard: &KeyboardHandle<App>, pos: (f64, f64), area: (i32, i32)) {
+fn focus_at(state: &mut App, keyboard: &KeyboardHandle<App>, pos: (f64, f64), area: Rect) {
     let hit = window_at(state, pos, area);
     let surface = match hit {
         Some(id) => state.windows.get(&id).cloned(),
@@ -264,6 +281,57 @@ fn focus_at(state: &mut App, keyboard: &KeyboardHandle<App>, pos: (f64, f64), ar
     if let Some(surface) = surface {
         keyboard.set_focus(state, Some(surface), 0.into());
     }
+}
+
+/// Layer-поверхность под указателем (сверху вниз): (поверхность, можно ли фокусировать).
+fn layer_at(state: &App, pos: (f64, f64)) -> Option<(WlSurface, bool)> {
+    let map = layer_map_for_output(&state.output);
+    for layer in [Layer::Overlay, Layer::Top] {
+        if let Some(ls) = map.layer_under(layer, pos) {
+            return Some((ls.wl_surface().clone(), ls.can_receive_keyboard_focus()));
+        }
+    }
+    None
+}
+
+/// Фокус: сначала layer-поверхности (бар), затем окна под указателем.
+fn focus_or_layer(
+    state: &mut App,
+    keyboard: &KeyboardHandle<App>,
+    pos: (f64, f64),
+    area: Rect,
+) {
+    match layer_at(state, pos) {
+        // Поверхности без keyboard-фокуса (обычный бар) — фокус не меняем.
+        Some((_, false)) => {}
+        Some((surface, true)) => keyboard.set_focus(state, Some(surface), 0.into()),
+        None => focus_at(state, keyboard, pos, area),
+    }
+}
+
+/// Элементы xdg-popup'ов корневой поверхности (меню поверх окна/бара).
+fn popup_elements(
+    renderer: &mut GlesRenderer,
+    root: &WlSurface,
+    root_loc: (i32, i32),
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    let mut out = Vec::new();
+    for (popup, popup_offset) in PopupManager::popups_for_surface(root) {
+        let g = popup.geometry();
+        let loc = (
+            root_loc.0 + popup_offset.x - g.loc.x,
+            root_loc.1 + popup_offset.y - g.loc.y,
+        );
+        out.extend(render_elements_from_surface_tree(
+            renderer,
+            popup.wl_surface(),
+            loc,
+            1.0,
+            1.0,
+            Kind::Unspecified,
+        ));
+    }
+    out
 }
 
 /// Применить интерактивный ресайз плавающего окна к текущей позиции указателя.
@@ -400,10 +468,57 @@ impl XdgShellHandler for App {
         self.set_fullscreen(&surface, false);
     }
 
-    fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
+    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+        let _ = surface.send_configure();
+        self.popup_manager.track_popup(PopupKind::Xdg(surface)).ok();
+    }
+
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        self.popup_manager.cleanup();
+    }
     fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {}
     fn reposition_request(&mut self, _surface: PopupSurface, _positioner: PositionerState, _token: u32) {}
 }
+
+impl WlrLayerShellHandler for App {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.layer_shell_state
+    }
+
+    fn new_layer_surface(
+        &mut self,
+        surface: WlrLayerSurface,
+        _output: Option<wl_output::WlOutput>,
+        _layer: Layer,
+        namespace: String,
+    ) {
+        // Маппим в layer-map нашего wl_output: там считаются позиции,
+        // размеры и exclusive-зоны (место под бар).
+        let ls = DesktopLayerSurface::new(surface, namespace);
+        let mut map = layer_map_for_output(&self.output);
+        map.map_layer(&ls).ok();
+    }
+
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
+        let _ = popup.send_configure();
+        self.popup_manager.track_popup(PopupKind::Xdg(popup)).ok();
+    }
+
+    fn ack_configure(&mut self, _surface: WlSurface, _configure: LayerSurfaceConfigure) {}
+
+    fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        let mut map = layer_map_for_output(&self.output);
+        let found = map
+            .layers()
+            .find(|l| l.wl_surface() == surface.wl_surface())
+            .cloned();
+        if let Some(ls) = found {
+            map.unmap_layer(&ls);
+        }
+    }
+}
+
+impl smithay::wayland::output::OutputHandler for App {}
 
 impl SelectionHandler for App {
     type SelectionUserData = ();
@@ -431,6 +546,7 @@ impl CompositorHandler for App {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        self.popup_manager.commit(surface);
         on_commit_buffer_handler::<Self>(surface);
     }
 }
@@ -468,8 +584,10 @@ delegate_data_device!(App);
 delegate_shm!(App);
 delegate_seat!(App);
 delegate_xdg_shell!(App);
+delegate_layer_shell!(App);
+delegate_output!(App);
 
-pub fn run(wm_state: Arc<Mutex<WmState>>) {
+pub fn run(wm_state: Arc<Mutex<WmState>>, config: &spectedwm_config::Config, socket: &str) {
     let mut display: Display<App> = match Display::new() {
         Ok(d) => d,
         Err(e) => {
@@ -483,6 +601,40 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
     let shm_state = ShmState::new::<App>(&dh, vec![]);
     let mut seat_state = SeatState::new();
     let seat = seat_state.new_wl_seat(&dh, "spects");
+    let layer_shell_state = WlrLayerShellState::new::<App>(&dh);
+
+    // winit-окно (вложенная сессия) создаём ДО привязки нашего сокета:
+    // иначе winit подключится к нам же через WAYLAND_DISPLAY.
+    let (mut backend, mut winit) =
+        match winit::init::<smithay::backend::renderer::gles::GlesRenderer>() {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!("ошибка инициализации рендерера: {e}");
+                return;
+            }
+        };
+
+    // wl_output: нужен для layer-shell (бар) и fullscreen-запросов.
+    let size0 = backend.window_size();
+    let output = Output::new(
+        "spects-1".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "spects".into(),
+            model: "winit".into(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (size0.w, size0.h).into(),
+            refresh: 60_000,
+        }),
+        None,
+        None,
+        Some((0, 0).into()),
+    );
+    output.create_global::<App>(&dh);
 
     let mut state = App {
         compositor_state,
@@ -497,8 +649,11 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
         pointer_pos: (0.0, 0.0),
         drag: None,
         resize: None,
-        output_rect: Rect::new(0, 0, 0, 0),
+        output_rect: Rect::new(0, 0, size0.w, size0.h),
         pre_max_rect: HashMap::new(),
+        output,
+        layer_shell_state,
+        popup_manager: PopupManager::default(),
     };
 
     let keyboard = state.seat.add_keyboard(Default::default(), 200, 200).unwrap();
@@ -511,20 +666,55 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
         }
     };
 
-    let (mut backend, mut winit) = match winit::init::<smithay::backend::renderer::gles::GlesRenderer>() {
-        Ok(pair) => pair,
-        Err(e) => {
-            eprintln!("ошибка инициализации рендерера: {e}");
-            return;
+    // Клиенты (бар, терминалы, autostart) подключаются к НАШЕМУ compositor'у.
+    std::env::set_var("WAYLAND_DISPLAY", "wayland-5");
+
+    if config.bar.enabled {
+        match std::process::Command::new("spectedwm-bar")
+            .arg(socket)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(_) => eprintln!("бар: spectedwm-bar запущен"),
+            Err(e) => eprintln!("бар не запущен (spectedwm-bar не найден в PATH): {e}"),
         }
-    };
+    }
+    for prog in &config.autostart {
+        let _ = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(prog)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
 
     let start_time = std::time::Instant::now();
+    let mut last_size = (size0.w, size0.h);
 
     loop {
         let size = backend.window_size();
-        let area = (size.w, size.h);
         state.output_rect = Rect::new(0, 0, size.w, size.h);
+        if (size.w, size.h) != last_size {
+            last_size = (size.w, size.h);
+            state.output.change_current_state(
+                Some(Mode {
+                    size: (size.w, size.h).into(),
+                    refresh: 60_000,
+                }),
+                None,
+                None,
+                None,
+            );
+        }
+
+        // Раскладка layer-поверхностей (бар) и рабочая зона без exclusive-зон.
+        let zone = {
+            let mut map = layer_map_for_output(&state.output);
+            map.arrange();
+            let z = map.non_exclusive_zone();
+            Rect::new(z.loc.x, z.loc.y, z.size.w, z.size.h)
+        };
 
         let _ = winit.dispatch_new_events(|event| match event {
             WinitEvent::Input(event) => match event {
@@ -557,7 +747,7 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
                         apply_resize(&mut state);
                     } else {
                         let pos = state.pointer_pos;
-                        focus_at(&mut state, &keyboard, pos, area);
+                        focus_or_layer(&mut state, &keyboard, pos, zone);
                     }
                 }
                 InputEvent::PointerButton { event } => {
@@ -565,9 +755,9 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
                         state.drag = None;
                         state.resize = None;
                     }
-                    // Клик: фокус окна под указателем (по последней позиции).
+                    // Клик: layer-поверхность (бар) или окно под указателем.
                     let pos = state.pointer_pos;
-                    focus_at(&mut state, &keyboard, pos, area);
+                    focus_or_layer(&mut state, &keyboard, pos, zone);
                 }
                 _ => {}
             },
@@ -577,35 +767,74 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
         let damage = Rectangle::from_size(size);
         {
             let (renderer, mut framebuffer) = backend.bind().unwrap();
-            // Раскладка текущего workspace'а — позиционируем окна (тил + floating).
+
+            // Layer-поверхности с их позициями (guard не держим при рендере).
+            let layers: Vec<(WlSurface, (i32, i32), Layer)> = {
+                let map = layer_map_for_output(&state.output);
+                map.layers()
+                    .filter_map(|ls| {
+                        let geo = map.layer_geometry(ls)?;
+                        Some((ls.wl_surface().clone(), (geo.loc.x, geo.loc.y), ls.layer()))
+                    })
+                    .collect()
+            };
+
+            // Раскладка текущего workspace'а внутри зоны (без бара).
             let layout = state
                 .wm
                 .lock()
                 .ok()
-                .map(|mut wm| wm.compute_current_layout(Rect::new(0, 0, size.w, size.h)));
-            let elements = state
-                .xdg_shell_state
-                .toplevel_surfaces()
+                .map(|mut wm| wm.compute_current_layout(zone));
+
+            // Порядок: первый элемент — верхний (draw_render_elements
+            // рисует элементы из конца списка).
+            let mut elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = Vec::new();
+
+            // 1) Overlay-слой — поверх всего.
+            for (surface, loc, _) in layers.iter().filter(|(_, _, l)| matches!(l, Layer::Overlay))
+            {
+                elements.extend(popup_elements(renderer, surface, *loc));
+                elements.extend(render_elements_from_surface_tree(
+                    renderer, surface, *loc, 1.0, 1.0, Kind::Unspecified,
+                ));
+            }
+            // 2) Top-слой — бар.
+            for (surface, loc, _) in layers.iter().filter(|(_, _, l)| matches!(l, Layer::Top)) {
+                elements.extend(popup_elements(renderer, surface, *loc));
+                elements.extend(render_elements_from_surface_tree(
+                    renderer, surface, *loc, 1.0, 1.0, Kind::Unspecified,
+                ));
+            }
+            // 3) Окна (тил + floating) с их popup'ами поверх.
+            for surface in state.xdg_shell_state.toplevel_surfaces() {
+                let sid = surface.wl_surface().id();
+                let pos = state
+                    .windows
+                    .iter()
+                    .find(|(_, s)| s.id() == sid)
+                    .and_then(|(id, _)| layout.as_ref().and_then(|l| l.get(id)))
+                    .map(|r| (r.x, r.y))
+                    .unwrap_or((0, 0));
+                elements.extend(popup_elements(renderer, surface.wl_surface(), pos));
+                elements.extend(render_elements_from_surface_tree(
+                    renderer,
+                    surface.wl_surface(),
+                    pos,
+                    1.0,
+                    1.0,
+                    Kind::Unspecified,
+                ));
+            }
+            // 4) Bottom, 5) Background — под окнами.
+            for (surface, loc, _) in layers
                 .iter()
-                .flat_map(|surface| {
-                    let sid = surface.wl_surface().id();
-                    let pos = state
-                        .windows
-                        .iter()
-                        .find(|(_, s)| s.id() == sid)
-                        .and_then(|(id, _)| layout.as_ref().and_then(|l| l.get(id)))
-                        .map(|r| (r.x, r.y))
-                        .unwrap_or((0, 0));
-                    render_elements_from_surface_tree(
-                        renderer,
-                        surface.wl_surface(),
-                        pos,
-                        1.0,
-                        1.0,
-                        Kind::Unspecified,
-                    )
-                })
-                .collect::<Vec<WaylandSurfaceRenderElement<GlesRenderer>>>();
+                .filter(|(_, _, l)| matches!(l, Layer::Bottom | Layer::Background))
+            {
+                elements.extend(popup_elements(renderer, surface, *loc));
+                elements.extend(render_elements_from_surface_tree(
+                    renderer, surface, *loc, 1.0, 1.0, Kind::Unspecified,
+                ));
+            }
 
             let mut frame = renderer
                 .render(&mut framebuffer, size, Transform::Flipped180)
@@ -614,8 +843,19 @@ pub fn run(wm_state: Arc<Mutex<WmState>>) {
             draw_render_elements(&mut frame, 1.0, &elements, &[damage]).unwrap();
             let _ = frame.finish().unwrap();
 
+            // Frame-колбэки: окна, их popup'ы, слои и их popup'ы.
+            let t = start_time.elapsed().as_millis() as u32;
             for surface in state.xdg_shell_state.toplevel_surfaces() {
-                send_frames_surface_tree(surface.wl_surface(), start_time.elapsed().as_millis() as u32);
+                send_frames_surface_tree(surface.wl_surface(), t);
+                for (popup, _) in PopupManager::popups_for_surface(surface.wl_surface()) {
+                    send_frames_surface_tree(popup.wl_surface(), t);
+                }
+            }
+            for (surface, _, _) in &layers {
+                send_frames_surface_tree(surface, t);
+                for (popup, _) in PopupManager::popups_for_surface(surface) {
+                    send_frames_surface_tree(popup.wl_surface(), t);
+                }
             }
 
             if let Ok(Some(stream)) = listener.accept() {
