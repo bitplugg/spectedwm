@@ -13,7 +13,7 @@
 ## Фаза 1 — Wayland-бэкенд на Smithay
 
 - [x] Подключение Smithay: каркас (сессия, приём клиентов, dispatch).
-- [ ] xdg_wm_base / xdg_shell, ввод (libinput), shm.
+- [x] xdg_wm_base / xdg_shell, shm, буферы (handler-инфраструктура).
 - [x] Живой hot reload конфига (проверка mtime, перечитывание).
 - [ ] Рендер бара поверх Wayland (layer-shell / клиентский рендер).
 - [ ] GUI-настройки на основе Smithay.
