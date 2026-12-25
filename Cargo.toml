@@ -9,7 +9,8 @@ members = [
 "crates/spectedwm-launcher",
 "crates/spectedwm-porter",
 "crates/spectedwm-settings",
-"crates/spectedwm-clipboard",]
+"crates/spectedwm-clipboard",
+"crates/spectedwm-notifications",]
 
 [workspace.package]
 version = "0.1.0"

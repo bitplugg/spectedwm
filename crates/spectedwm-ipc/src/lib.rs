@@ -51,6 +51,8 @@ pub enum Command {
     Copy { text: String },
     /// `paste` — вставить текст из буфера обмена.
     Paste,
+    /// `notify <summary> <body> <timeout_ms>` — показать системное уведомление.
+    Notify { summary: String, body: String, timeout: u32 },
 }
 
 /// Парсинг короткой строки (REPL).
@@ -86,6 +88,11 @@ pub fn parse_line(line: &str) -> Result<Command, IpcError> {
         "toggle-floating" => Ok(Command::ToggleFloating),
         "config" => Ok(Command::Config),
         "paste" => Ok(Command::Paste),
+        "notify" => Ok(Command::Notify {
+            summary: parts.next().unwrap_or("").to_string(),
+            body: parts.next().unwrap_or("").to_string(),
+            timeout: parts.next().and_then(|t| t.parse().ok()).unwrap_or(5000),
+        }),
         "quit" => Ok(Command::Quit),
         "reload" => Ok(Command::Reload),
         "status" => Ok(Command::Status),
@@ -141,6 +148,11 @@ pub fn execute(cmd: &Command, state: &mut WmState) -> Result<ExecOut, IpcError> 
         }
         Command::Paste => {
             // TODO: вернуть текст из буфера обмена через smithay
+            Ok(ExecOut::Ok)
+        }
+        Command::Notify { summary, body, timeout } => {
+            // TODO: интеграция с libnotify
+            let _ = (summary, body, timeout);
             Ok(ExecOut::Ok)
         }
         Command::Status => {
