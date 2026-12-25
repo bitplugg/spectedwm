@@ -11,7 +11,8 @@ members = [
 "crates/spectedwm-settings",
 "crates/spectedwm-clipboard",
 "crates/spectedwm-notifications",
-"crates/screenshot",]
+"crates/screenshot",
+"crates/swipegestures",]
 
 [workspace.package]
 version = "0.1.0"
