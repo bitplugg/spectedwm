@@ -53,6 +53,8 @@ pub enum Command {
     Paste,
     /// `notify <summary> <body> <timeout_ms>` — показать системное уведомление.
     Notify { summary: String, body: String, timeout: u32 },
+    /// `screenshot <region>` — сделать скриншот. region: "full" или "x y w h".
+    Screenshot { region: String },
 }
 
 /// Парсинг короткой строки (REPL).
@@ -92,6 +94,9 @@ pub fn parse_line(line: &str) -> Result<Command, IpcError> {
             summary: parts.next().unwrap_or("").to_string(),
             body: parts.next().unwrap_or("").to_string(),
             timeout: parts.next().and_then(|t| t.parse().ok()).unwrap_or(5000),
+        }),
+        "screenshot" => Ok(Command::Screenshot {
+            region: parts.next().unwrap_or("full").to_string(),
         }),
         "quit" => Ok(Command::Quit),
         "reload" => Ok(Command::Reload),
@@ -153,6 +158,11 @@ pub fn execute(cmd: &Command, state: &mut WmState) -> Result<ExecOut, IpcError> 
         Command::Notify { summary, body, timeout } => {
             // TODO: интеграция с libnotify
             let _ = (summary, body, timeout);
+            Ok(ExecOut::Ok)
+        }
+        Command::Screenshot { region } => {
+            // TODO: интеграция с smithay backend для захвата экрана
+            let _ = (region, state);
             Ok(ExecOut::Ok)
         }
         Command::Status => {

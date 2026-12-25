@@ -1,0 +1,15 @@
+[package]
+name = "screenshot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Screenshot support for spectedwm (IPC + smithay frame capture)"
+
+[dependencies]
+spectedwm-ipc = { path = "../spectedwm-ipc" }
+spectedwm-core = { path = "../spectedwm-core" }
+spectedwm-bar = { path = "../spectedwm-bar" }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
