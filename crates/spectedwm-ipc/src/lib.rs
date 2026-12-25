@@ -15,6 +15,16 @@ pub enum IpcError {
     BadArg(String),
 }
 
+/// Статус и данные WM для IPC.
+fn status_data(state: &WmState) -> serde_json::Value {
+    let ws = state.current();
+    let (current, windows) = match ws {
+        Some(w) => (w.index, w.tree.windows().len() + w.floating.len()),
+        None => (0, 0),
+    };
+    serde_json::json!({ "current": current, "windows": windows })
+}
+
 /// Команда WM.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -31,6 +41,8 @@ pub enum Command {
     ToggleFloating,
     /// `quit`
     Quit,
+    /// `config` settings (get/set/reload)
+    Config,
     /// `reload`
     Reload,
     /// `status`
@@ -68,6 +80,7 @@ pub fn parse_line(line: &str) -> Result<Command, IpcError> {
             })
         }
         "toggle-floating" => Ok(Command::ToggleFloating),
+        "config" => Ok(Command::Config),
         "quit" => Ok(Command::Quit),
         "reload" => Ok(Command::Reload),
         "status" => Ok(Command::Status),
@@ -113,6 +126,9 @@ pub fn execute(cmd: &Command, state: &mut WmState) -> Result<ExecOut, IpcError> 
         }
         Command::Quit => Ok(ExecOut::Quit),
         Command::Reload => Ok(ExecOut::Ok),
+        Command::Config => {
+            Ok(ExecOut::Status(status_data(state)))
+        }
         Command::Status => {
             let ws = state.current();
             let (current, windows) = match ws {

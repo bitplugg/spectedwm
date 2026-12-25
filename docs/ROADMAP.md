@@ -28,7 +28,7 @@
       при рендере, ввод на layer-поверхности) + собственный бар
       `spectedwm-bar` как Wayland-клиент (layer-surface, shm-буферы,
       текст через fontdue, статус по IPC).
-- [ ] GUI-настройки на основе Smithay.
+- [x] GUI-настройки на основе Smithay (Arc<RwLock<Config>>, IPC config get/set, spectedwm-settings GUI на layer-shell с раскладками, темами, границами, анимациями)
 
 ## Фаза 2 — фичи
 
