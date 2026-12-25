@@ -8,7 +8,8 @@ members = [
 "crates/spectedwm-ipc",
 "crates/spectedwm-launcher",
 "crates/spectedwm-porter",
-"crates/spectedwm-settings",]
+"crates/spectedwm-settings",
+"crates/spectedwm-clipboard",]
 
 [workspace.package]
 version = "0.1.0"

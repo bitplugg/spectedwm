@@ -47,6 +47,10 @@ pub enum Command {
     Reload,
     /// `status`
     Status,
+    /// `copy <текст>` — скопировать текст в буфер обмена.
+    Copy { text: String },
+    /// `paste` — вставить текст из буфера обмена.
+    Paste,
 }
 
 /// Парсинг короткой строки (REPL).
@@ -81,6 +85,7 @@ pub fn parse_line(line: &str) -> Result<Command, IpcError> {
         }
         "toggle-floating" => Ok(Command::ToggleFloating),
         "config" => Ok(Command::Config),
+        "paste" => Ok(Command::Paste),
         "quit" => Ok(Command::Quit),
         "reload" => Ok(Command::Reload),
         "status" => Ok(Command::Status),
@@ -128,6 +133,15 @@ pub fn execute(cmd: &Command, state: &mut WmState) -> Result<ExecOut, IpcError> 
         Command::Reload => Ok(ExecOut::Ok),
         Command::Config => {
             Ok(ExecOut::Status(status_data(state)))
+        }
+        Command::Copy { text } => {
+            // TODO: интеграция с smithay seat_data для clipboard
+            // Пока что командуAccepted, текст сохраняется в WM-state позже
+            Ok(ExecOut::Ok)
+        }
+        Command::Paste => {
+            // TODO: вернуть текст из буфера обмена через smithay
+            Ok(ExecOut::Ok)
         }
         Command::Status => {
             let ws = state.current();
